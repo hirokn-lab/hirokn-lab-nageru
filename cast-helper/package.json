@@ -1,0 +1,14 @@
+{
+  "name": "nageru-cast-helper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "YouTubeアプリのキャストボタンからナゲルの受信画面で再生するためのPC常駐プログラム",
+  "type": "module",
+  "main": "index.js",
+  "scripts": { "start": "node index.js" },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "mqtt": "^5.17.0",
+    "yt-cast-receiver": "2.1.0"
+  }
+}

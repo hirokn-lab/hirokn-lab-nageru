@@ -77,6 +77,9 @@ const $ = (id) => document.getElementById(id);
 const N = window.Nageru;
 
 // ---- ペアリングコード（PCに保存して毎回同じコードを使う） ----
+// ?code=XXXXXX（キャスト受信プログラムから開いたとき）ならそのコードを使う
+const urlCode = N.normCode(new URLSearchParams(location.search).get('code'));
+if (urlCode.length >= 6) { localStorage.setItem('nageru.tvcode', urlCode); history.replaceState(null, '', location.pathname); }
 let code = localStorage.getItem('nageru.tvcode');
 if (!code) { code = N.newCode(); localStorage.setItem('nageru.tvcode', code); }
 const T = N.topics(code);
@@ -247,6 +250,7 @@ function snapshot() {
     s.time = yt.getCurrentTime() || 0; s.dur = yt.getDuration() || 0;
     s.paused = !(st === 1 || st === 3); s.ended = st === 0;
     const d = yt.getVideoData(); if (d && d.title) { s.title = current.title = d.title; }
+    if (d && d.video_id) s.vid = d.video_id;
     s.cc = { tracks: ytTracks().map((x) => ({ code: x.languageCode, name: x.displayName || x.languageName || x.languageCode })), cur: ytCurCC(), pref: ccPref, size: ccSize };
   } else if (mode === 'video') {
     const v = $('vid'); s.time = v.currentTime || 0; s.dur = isFinite(v.duration) ? v.duration : 0; s.paused = v.paused; s.ended = v.ended;
@@ -261,7 +265,7 @@ setInterval(() => { if (mode !== 'idle') pushState(); }, 1000);
 function handle(c) {
   const v = $('vid');
   switch (c.t) {
-    case 'load': if (c.url) load(c.url, c.title); break;
+    case 'load': if (c.url) { load(c.url, c.title); if (c.from === 'cast') badge('📱 YouTubeアプリからキャスト'); } break;
     case 'play': mode === 'youtube' ? yt.playVideo() : v.play().catch(() => {}); break;
     case 'pause': mode === 'youtube' ? yt.pauseVideo() : v.pause(); break;
     case 'toggle': {
