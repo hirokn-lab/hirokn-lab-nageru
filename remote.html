@@ -30,6 +30,12 @@
   .vol { display:flex; gap:10px; align-items:center; margin-top:12px; }
   .vol button { flex:none; width:52px; padding:10px 0; font-size:20px; }
   .small { font-size:13px; }
+  .tvbtn { display:flex; width:100%; align-items:center; gap:10px; text-align:left; margin-bottom:8px; background:#0b0d12; border:1px solid var(--line); }
+  .tvbtn.cur { border-color:var(--acc); }
+  .tvbtn small { color:var(--mut); margin-left:auto; }
+  select { flex:1; min-width:0; background:#0b0d12; border:1px solid var(--line); border-radius:12px; padding:11px 10px; color:var(--fg); font:inherit; }
+  #ccBtn.on { background:var(--acc); color:#1a0d06; }
+  summary { cursor:pointer; padding:4px 0; }
   .linkbtn { background:none; padding:4px 0; color:var(--mut); text-decoration:underline; border-radius:0; font-size:13px; }
 </style>
 </head>
@@ -39,12 +45,17 @@
   <div class="small"><span class="dot" id="dot"></span><span id="pcstat" class="muted">-</span></div>
 </header>
 
-<!-- ペアリング -->
-<section class="card hide" id="pairCard">
-  <div style="font-weight:700;margin-bottom:6px">PCとペアリング</div>
-  <p class="muted small" style="margin-top:0">PCで <b id="tvurl"></b> を開き、表示されたQRを読み取るか、6文字のコードを入力してください。</p>
-  <div class="row"><input id="codeIn" type="text" maxlength="8" autocomplete="off" placeholder="ABC123"></div>
-  <div class="row" style="margin-top:10px"><button class="primary" id="pairBtn">ペアリング</button></div>
+<!-- キャスト先 -->
+<section class="card" id="pickCard">
+  <div style="font-weight:700;margin-bottom:8px">キャスト先</div>
+  <div id="found"></div>
+  <p id="findstat" class="muted small" style="margin:6px 0">同じWi‑FiのPCを探しています…</p>
+  <details id="manual">
+    <summary class="muted small">見つからないとき：コードで接続</summary>
+    <p class="muted small">PCで <b id="tvurl"></b> を開くと、6文字のコードとQRが表示されます。スマホがモバイル回線だと自動では見つかりません。</p>
+    <div class="row"><input id="codeIn" type="text" maxlength="8" autocomplete="off" placeholder="ABC123"></div>
+    <div class="row" style="margin-top:10px"><button class="primary" id="pairBtn">接続</button></div>
+  </details>
 </section>
 
 <!-- 再生中 -->
@@ -69,6 +80,13 @@
     <input type="range" id="vol" min="0" max="100" value="100">
     <span id="volv" class="muted small" style="width:2.5em;text-align:right">100</span>
   </div>
+  <div class="vol" id="ccRow">
+    <button id="ccBtn" title="字幕" style="font-size:15px;font-weight:700">CC</button>
+    <select id="ccSel"><option value="">字幕オフ</option></select>
+    <button id="ccMinus" title="字幕を小さく" style="width:44px">A-</button>
+    <button id="ccPlus" title="字幕を大きく" style="width:44px">A+</button>
+  </div>
+  <div id="ccNote" class="muted small"></div>
   <div class="row" style="margin-top:12px"><button id="stop">⏹ 停止して待受画面に戻す</button></div>
 </section>
 
@@ -89,7 +107,7 @@
   <div class="row" style="margin-top:10px"><button class="primary hide" id="installBtn">今すぐインストール</button></div>
 </section>
 
-<p class="muted small" id="foot">コード: <b id="codeShow">-</b>　<button class="linkbtn" id="unpair">ペアリング解除</button></p>
+<p class="muted small" id="foot">接続中のコード: <b id="codeShow">-</b>　<button class="linkbtn" id="unpair">接続を解除</button></p>
 <div class="toast" id="toast"></div>
 
 <script src="lib/mqtt.min.js"></script>
@@ -124,7 +142,9 @@ let bus = null, T = null, pcOnline = false, state = null;
 
 function setView() {
   const paired = !!code;
-  $('pairCard').classList.toggle('hide', paired);
+  // 未接続ならキャスト先を一番上、接続済みなら下へ
+  const pick = $('pickCard');
+  if (paired) $('installCard').before(pick); else $('nowCard').before(pick);
   $('nowCard').classList.toggle('hide', !paired);
   $('sendCard').classList.toggle('hide', !paired);
   $('foot').classList.toggle('hide', !paired);
@@ -145,9 +165,60 @@ function sendUrl(url, title) {
   else { pendingUrl = url; pendingTitle = title; }
 }
 
+function flushPending() {
+  if (pendingUrl && bus && bus.connected) { const u = pendingUrl, ti = pendingTitle; pendingUrl = ''; setTimeout(() => sendUrl(u, ti), 300); }
+}
+
+// キャスト先を切り替える
+function choose(c, name) {
+  c = N.normCode(c); if (!c) return;
+  localStorage.setItem('nageru.code', c);
+  if (name) localStorage.setItem('nageru.name', name); else localStorage.removeItem('nageru.name');
+  if (c === code) return;
+  if (bus && T) { bus.unsubscribe(T.state); bus.unsubscribe(T.presence); }
+  code = c; state = null; pcOnline = false; render(); renderFound();
+  if (!bus) { start(); return; }
+  T = N.topics(code); setView();
+  bus.subscribe(T.state); bus.subscribe(T.presence);
+  send({ t: 'hello' }); flushPending();
+  toast((name || code) + ' に接続しました');
+}
+
+// 同じWi‑Fi（同じグローバルIP）にいるPCを探す
+const found = new Map();
+let autoTimer = 0;
+function renderFound() {
+  const box = $('found'); box.innerHTML = '';
+  for (const [c, d] of found) {
+    const b = document.createElement('button');
+    b.className = 'tvbtn' + (c === code ? ' cur' : '');
+    b.innerHTML = '<span>🖥</span><b></b><small></small>';
+    b.querySelector('b').textContent = d.name || 'PC';
+    b.querySelector('small').textContent = c === code ? '接続中' : c;
+    b.onclick = () => choose(c, d.name);
+    box.appendChild(b);
+  }
+  if (found.size) $('findstat').textContent = '同じWi‑Fiで見つかったPCです。タップで切り替えます。';
+}
+N.lanKey().then((key) => {
+  if (!key) { $('findstat').textContent = '自動検出できませんでした。コードで接続してください。'; $('manual').open = true; return; }
+  const lb = N.connect({});
+  lb.subscribe(N.lobby(key) + '/+');
+  lb.on('message', (topic, d) => {
+    const c = topic.split('/').pop();
+    if (d && d.code) found.set(c, d); else found.delete(c);
+    if (c === code && d && d.name) localStorage.setItem('nageru.name', d.name);
+    renderFound(); renderPresence();
+    // 未接続でPCが1台だけなら自動で接続
+    clearTimeout(autoTimer);
+    autoTimer = setTimeout(() => { if (!code && found.size === 1) { const [[c1, d1]] = found; choose(c1, d1.name); } }, 700);
+  });
+  setTimeout(() => { if (!found.size) { $('findstat').textContent = '同じWi‑FiにPCが見つかりません。PCで受信画面を開いているか、スマホがWi‑Fiにつながっているか確認してください。'; } }, 6000);
+});
+
 function start() {
   setView();
-  if (!code) { $('codeIn').focus(); return; }
+  if (!code) return;
   T = N.topics(code);
   bus = N.connect({}, (st) => {
     if (st !== 'online') { $('dot').className = 'dot ' + (st === 'offline' ? 'offline' : ''); $('pcstat').textContent = st === 'offline' ? '中継に接続できません' : '接続中…'; }
@@ -155,18 +226,20 @@ function start() {
   });
   bus.subscribe(T.state); bus.subscribe(T.presence);
   bus.on('connect', () => {
-    send({ t: 'hello' });
-    if (pendingUrl) { const u = pendingUrl, ti = pendingTitle; pendingUrl = ''; setTimeout(() => sendUrl(u, ti), 300); }
+    send({ t: 'hello' }); flushPending();
   });
   bus.on('message', (topic, data) => {
-    if (topic === T.presence) { pcOnline = !!data.on; renderPresence(); }
-    if (topic === T.state) { state = data; render(); }
+    if (!T) return;
+    if (topic === T.presence) { pcOnline = !!(data && data.on); renderPresence(); }
+    if (topic === T.state && data) { state = data; render(); }
   });
 }
 
 function renderPresence() {
   $('dot').className = 'dot ' + (pcOnline ? 'online' : 'offline');
-  $('pcstat').textContent = pcOnline ? 'PCとつながっています' : 'PCの受信画面が開いていません';
+  if (!code) { $('dot').className = 'dot'; $('pcstat').textContent = '未接続'; return; }
+  const nm = (found.get(code) || {}).name || localStorage.getItem('nageru.name') || code;
+  $('pcstat').textContent = pcOnline ? nm + ' とつながっています' : nm + ' の受信画面が開いていません';
 }
 
 // ---- 表示 ----
@@ -188,6 +261,29 @@ function render() {
   }
   if (!volDragging && typeof s.vol === 'number') { $('vol').value = s.vol; $('volv').textContent = s.vol; }
   $('mute').textContent = s.muted ? '🔇' : '🔊';
+  renderCC(s);
+}
+
+function renderCC(s) {
+  const cc = s.cc, yt = s.mode === 'youtube';
+  $('ccRow').classList.toggle('hide', !yt);
+  $('ccNote').textContent = '';
+  if (!yt) return;
+  const tracks = (cc && cc.tracks) || [];
+  const cur = cc ? cc.cur : '';
+  $('ccBtn').classList.toggle('on', !!cur);
+  ['ccSel', 'ccBtn', 'ccMinus', 'ccPlus'].forEach((id) => $(id).disabled = !tracks.length);
+  if (!tracks.length) { $('ccNote').textContent = s.paused === false ? 'この動画には字幕がありません' : '字幕は再生が始まると選べます'; }
+  if (ccBusy || document.activeElement === $('ccSel')) return;
+  const opts = [['', '字幕オフ']].concat(tracks.map((t) => [t.code, t.name]));
+  if (tracks.length && !tracks.some((t) => t.code.split('-')[0] === 'ja')) opts.push(['tr:ja', '日本語（自動翻訳）']);
+  const key = JSON.stringify(opts);
+  if ($('ccSel').dataset.key !== key) {
+    $('ccSel').innerHTML = '';
+    for (const [v, n] of opts) { const o = document.createElement('option'); o.value = v; o.textContent = n; $('ccSel').appendChild(o); }
+    $('ccSel').dataset.key = key;
+  }
+  $('ccSel').value = opts.some(([v]) => v === cur) ? cur : '';
 }
 // 再生中は手元で時間を進めて表示をなめらかに
 setInterval(() => {
@@ -205,6 +301,19 @@ $('prev').onclick = () => send({ t: 'prev' });
 $('next').onclick = () => send({ t: 'next' });
 $('stop').onclick = () => send({ t: 'stop' });
 $('mute').onclick = () => send({ t: 'mute', m: !(state && state.muted) });
+// 字幕
+let ccBusy = false;
+function ccSend(v) { ccBusy = true; send({ t: 'cc', v }); setTimeout(() => ccBusy = false, 1500); }
+$('ccSel').onchange = () => ccSend($('ccSel').value);
+$('ccBtn').onclick = () => {
+  const cc = state && state.cc; if (!cc) return;
+  if (cc.cur) { $('ccSel').value = ''; ccSend(''); }
+  else { const v = cc.pref || 'ja'; ccSend(v); }
+};
+function ccSize(d) { const cur = (state && state.cc && state.cc.size) || 0; const v = Math.max(-1, Math.min(3, cur + d)); if (state && state.cc) state.cc.size = v; send({ t: 'ccSize', v }); }
+$('ccMinus').onclick = () => ccSize(-1);
+$('ccPlus').onclick = () => ccSize(1);
+
 const seek = $('seek');
 seek.addEventListener('input', () => { dragging = true; if (state && state.dur) $('tcur').textContent = N.fmt(seek.value / 1000 * state.dur); });
 seek.addEventListener('change', () => {
@@ -226,10 +335,10 @@ $('pasteBtn').onclick = async () => {
 $('pairBtn').onclick = () => {
   const c = N.normCode($('codeIn').value);
   if (c.length < 6) return toast('6文字のコードを入力してください');
-  localStorage.setItem('nageru.code', c); code = c; start();
+  choose(c);
 };
 $('codeIn').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('pairBtn').click(); });
-$('unpair').onclick = () => { if (confirm('ペアリングを解除しますか？')) { localStorage.removeItem('nageru.code'); location.reload(); } };
+$('unpair').onclick = () => { if (confirm('接続を解除しますか？')) { localStorage.removeItem('nageru.code'); localStorage.removeItem('nageru.name'); location.reload(); } };
 
 start();
 render();

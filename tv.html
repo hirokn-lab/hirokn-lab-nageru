@@ -45,8 +45,10 @@
     <p class="lead">スマホで選んだ動画を、この画面で再生します</p>
     <div class="muted">ペアリングコード</div>
     <div class="code" id="code">------</div>
+    <p style="margin:0 0 14px">画面の名前：<b id="tvname">PC</b> <button class="smallbtn" id="rename">変える</button><br>
+      <span class="muted" id="lanstat">回線を確認中…</span></p>
     <ol>
-      <li>スマホでQRを読み取る（またはコードを入力）</li>
+      <li>スマホで「ナゲル」を開き、この画面の名前を選ぶ（見つからないときはQRかコード）</li>
       <li>YouTubeなどで「共有」→「ナゲル」</li>
       <li>ここで再生、スマホがリモコンになります</li>
     </ol>
@@ -136,8 +138,12 @@ window.onYouTubeIframeAPIReady = () => {
     playerVars: { autoplay: 1, playsinline: 1, rel: 0, modestbranding: 1, origin: location.origin },
     events: {
       onReady: () => { ytReady = true; yt.setVolume(volume); if (ytPending) { const p = ytPending; ytPending = null; ytLoad(p); } },
+      onApiChange: () => { applyCC(); pushState(); },
       onStateChange: (e) => {
-        if (e.data === YT.PlayerState.PLAYING) { const d = yt.getVideoData(); if (d && d.title) current.title = d.title; }
+        if (e.data === YT.PlayerState.PLAYING) {
+          const d = yt.getVideoData(); if (d && d.title) current.title = d.title;
+          if (d && d.video_id && d.video_id !== ccFor) { ccFor = d.video_id; try { yt.loadModule('captions'); } catch {} setTimeout(applyCC, 800); }
+        }
         if (e.data === YT.PlayerState.ENDED) badge('再生終了');
         pushState();
       },
@@ -159,6 +165,38 @@ function ytLoad(info) {
   if (info.list && !info.id) yt.loadPlaylist({ list: info.list, listType: 'playlist' });
   else yt.loadVideoById({ videoId: info.id, startSeconds: info.start || 0 });
   yt.setVolume(volume); muted ? yt.mute() : yt.unMute();
+}
+
+// ---- 字幕（YouTube）----
+// ccPref: '' = オフ / 'ja' などの言語コード / 'tr:ja' = 日本語に自動翻訳。PCに保存して次の動画にも適用
+let ccPref = localStorage.getItem('nageru.cc') || '';
+let ccSize = +(localStorage.getItem('nageru.ccsize') || 0);
+let ccFor = '';
+function ytTracks() { try { return yt.getOption('captions', 'tracklist') || []; } catch { return []; } }
+function ytCurCC() {
+  try {
+    const t = yt.getOption('captions', 'track');
+    if (!t || !t.languageCode) return '';
+    return t.translationLanguage ? 'tr:' + t.translationLanguage.languageCode : t.languageCode;
+  } catch { return ''; }
+}
+function applyCC() {
+  if (mode !== 'youtube' || !ytReady) return;
+  const tr = ytTracks();
+  if (!tr.length) return;
+  try {
+    if (!ccPref) { yt.setOption('captions', 'track', {}); return; }
+    if (ccPref.startsWith('tr:')) {
+      const to = ccPref.slice(3);
+      const same = tr.find((x) => x.languageCode.split('-')[0] === to);
+      if (same) yt.setOption('captions', 'track', { languageCode: same.languageCode });
+      else yt.setOption('captions', 'track', { languageCode: tr[0].languageCode, translationLanguage: { languageCode: to } });
+    } else {
+      const pick = tr.find((x) => x.languageCode === ccPref) || tr.find((x) => x.languageCode.split('-')[0] === ccPref.split('-')[0]) || tr[0];
+      yt.setOption('captions', 'track', { languageCode: pick.languageCode });
+    }
+    yt.setOption('captions', 'fontSize', ccSize);
+  } catch (e) { console.warn('captions', e); }
 }
 
 let hls = null;
@@ -209,6 +247,7 @@ function snapshot() {
     s.time = yt.getCurrentTime() || 0; s.dur = yt.getDuration() || 0;
     s.paused = !(st === 1 || st === 3); s.ended = st === 0;
     const d = yt.getVideoData(); if (d && d.title) { s.title = current.title = d.title; }
+    s.cc = { tracks: ytTracks().map((x) => ({ code: x.languageCode, name: x.displayName || x.languageName || x.languageCode })), cur: ytCurCC(), pref: ccPref, size: ccSize };
   } else if (mode === 'video') {
     const v = $('vid'); s.time = v.currentTime || 0; s.dur = isFinite(v.duration) ? v.duration : 0; s.paused = v.paused; s.ended = v.ended;
   }
@@ -239,6 +278,15 @@ function handle(c) {
     case 'mute':
       muted = !!c.m; if (ytReady) muted ? yt.mute() : yt.unMute(); v.muted = muted;
       badge(muted ? 'ミュート' : 'ミュート解除'); break;
+    case 'cc':
+      ccPref = String(c.v || ''); localStorage.setItem('nageru.cc', ccPref);
+      if (ccPref) { try { yt.loadModule('captions'); } catch {} }
+      applyCC(); setTimeout(applyCC, 700);
+      badge(ccPref ? '字幕オン' : '字幕オフ'); break;
+    case 'ccSize':
+      ccSize = Math.max(-1, Math.min(3, Math.round(+c.v))); localStorage.setItem('nageru.ccsize', ccSize);
+      try { yt.setOption('captions', 'fontSize', ccSize); } catch {}
+      badge('字幕の大きさ ' + ['小', '標準', '大', '特大', '最大'][ccSize + 1]); break;
     case 'next': if (mode === 'youtube') yt.nextVideo(); break;
     case 'prev': if (mode === 'youtube') yt.previousVideo(); break;
     case 'stop': goIdle(); break;
@@ -255,8 +303,28 @@ bus = N.connect({
 });
 bus.subscribe(T.cmd);
 bus.on('connect', () => { bus.publish(T.presence, { on: true, ts: Date.now() }, { retain: true, qos: 1 }); pushState(); });
-bus.on('message', (topic, data) => { if (topic === T.cmd) handle(data); });
-window.addEventListener('pagehide', () => { if (bus.connected) bus.publish(T.presence, { on: false }, { retain: true }); });
+bus.on('message', (topic, data) => { if (topic === T.cmd && data) handle(data); });
+
+// ---- 同じWi‑Fiのスマホから見つけてもらう（QRなしで接続） ----
+let tvName = localStorage.getItem('nageru.tvname') || 'PC';
+$('tvname').textContent = tvName;
+$('rename').onclick = () => {
+  const n = prompt('スマホに表示される、この画面の名前', tvName);
+  if (n && n.trim()) { tvName = n.trim().slice(0, 30); localStorage.setItem('nageru.tvname', tvName); $('tvname').textContent = tvName; announce(); }
+};
+let lob = null, lobTopic = '';
+function announce() { if (lob && lob.connected) lob.publish(lobTopic, { code, name: tvName, ts: Date.now() }, { retain: true, qos: 1 }); }
+N.lanKey().then((key) => {
+  if (!key) { $('lanstat').textContent = '自動検出は使えません（QRかコードで接続してください）'; return; }
+  lobTopic = N.lobby(key) + '/' + code;
+  lob = N.connect({ will: { topic: lobTopic, payload: '', retain: true, qos: 1 } });
+  lob.on('connect', announce);
+  $('lanstat').textContent = '同じWi‑Fiのスマホから自動で見つかります';
+});
+window.addEventListener('pagehide', () => {
+  if (bus.connected) bus.publish(T.presence, { on: false }, { retain: true });
+  if (lob && lob.connected) lob.publish(lobTopic, null, { retain: true });
+});
 </script>
 </body>
 </html>

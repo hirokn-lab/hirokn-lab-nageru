@@ -12,6 +12,10 @@
   if (qb === 'reset') localStorage.removeItem('nageru.broker');
   else if (qb) localStorage.setItem('nageru.broker', qb);
 
+  const ql = new URLSearchParams(location.search).get('lan');
+  if (ql === 'reset') localStorage.removeItem('nageru.lan');
+  else if (ql) localStorage.setItem('nageru.lan', ql);
+
   function brokers() {
     const saved = localStorage.getItem('nageru.broker');
     return saved ? [saved] : DEFAULT_BROKERS;
@@ -39,7 +43,8 @@
     let idx = 0, client = null, connectedOnce = false;
     const handlers = { message: [], connect: [] };
     const api = {
-      publish(topic, obj, o) { if (client) client.publish(topic, JSON.stringify(obj), o || {}); },
+      publish(topic, obj, o) { if (client) client.publish(topic, obj === null ? '' : JSON.stringify(obj), o || {}); },
+      unsubscribe(topic) { api._subs = api._subs.filter((t) => t !== topic); if (client) client.unsubscribe(topic); },
       subscribe(topic) { api._subs.push(topic); if (client && client.connected) client.subscribe(topic); },
       on(ev, fn) { handlers[ev].push(fn); },
       get connected() { return !!(client && client.connected); },
@@ -64,13 +69,38 @@
       client.on('reconnect', () => onStatus && onStatus('connecting', url));
       client.on('offline', () => onStatus && onStatus('offline', url));
       client.on('message', (topic, payload) => {
-        let data; try { data = JSON.parse(payload.toString()); } catch { return; }
+        let data = null;
+        if (payload.length) { try { data = JSON.parse(payload.toString()); } catch { return; } }
         handlers.message.forEach((f) => f(topic, data));
       });
     }
     tryNext();
     return api;
   }
+
+  // 同じ回線（同じWi‑Fi）の判定用キー：グローバルIPv4のハッシュ
+  // 同じルーターの下にいる機器は外から見ると同じIPになる、という性質を使う
+  async function lanKey() {
+    const forced = localStorage.getItem('nageru.lan');
+    if (forced) return forced;
+    const srcs = [
+      ['https://api.ipify.org?format=json', (r) => r.json().then((j) => j.ip)],
+      ['https://ipv4.icanhazip.com/', (r) => r.text()],
+    ];
+    for (const [u, pick] of srcs) {
+      try {
+        const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 5000);
+        const ip = String(await pick(await fetch(u, { cache: 'no-store', signal: ctl.signal }))).trim();
+        clearTimeout(t);
+        if (/^\d+\.\d+\.\d+\.\d+$/.test(ip)) {
+          const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('nageru-lan:' + ip));
+          return Array.from(new Uint8Array(h).slice(0, 10), (b) => b.toString(16).padStart(2, '0')).join('');
+        }
+      } catch {}
+    }
+    return '';
+  }
+  function lobby(key) { return `${APP}/lan/${key}`; }
 
   // 共有テキストから URL を取り出す
   function extractUrl(s) {
@@ -124,5 +154,5 @@
     return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
   }
 
-  window.Nageru = { connect, topics, newCode, normCode, extractUrl, classify, fmt };
+  window.Nageru = { connect, lanKey, lobby, topics, newCode, normCode, extractUrl, classify, fmt };
 })();
