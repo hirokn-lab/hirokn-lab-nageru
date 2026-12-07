@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>ナゲル 受信画面</title>
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<style>
+  body { overflow:hidden; }
+  #stage { position:fixed; inset:0; background:#000; }
+  #stage > * { position:absolute; inset:0; width:100%; height:100%; border:0; display:none; }
+  #stage > .on { display:block; }
+  #vid { object-fit:contain; background:#000; }
+  #idle { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; gap:56px; padding:24px; flex-wrap:wrap; }
+  #idle.hide { display:none; }
+  .brand { font-size:56px; font-weight:800; letter-spacing:.04em; margin:0 0 4px; }
+  .brand span { color:var(--acc); }
+  .lead { color:var(--mut); margin:0 0 28px; font-size:18px; }
+  .code { font: 700 64px/1 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing:.18em; margin:8px 0 18px; }
+  #qr { background:#fff; padding:16px; border-radius:18px; width:300px; height:300px; }
+  #qr svg, #qr img { width:100%; height:100%; display:block; }
+  ol { color:var(--mut); line-height:1.9; padding-left:1.2em; margin:0; font-size:16px; }
+  #start { position:fixed; inset:0; background:#000d; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; z-index:40; text-align:center; }
+  #start.hide { display:none; }
+  #start button { font-size:22px; padding:18px 30px; min-width:320px; }
+  #badge { position:fixed; top:14px; right:16px; background:#000a; padding:6px 12px; border-radius:10px; font-size:14px; z-index:30; transition:opacity .6s; }
+  #badge.fade { opacity:0; }
+  #note { position:fixed; left:0; right:0; bottom:0; padding:12px 18px; background:#000c; font-size:15px; display:none; z-index:30; }
+  #note.on { display:block; }
+  .smallbtn { background:transparent; color:var(--mut); padding:4px 0; font-size:14px; text-decoration:underline; border-radius:0; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="yt"></div>
+  <video id="vid" playsinline></video>
+  <iframe id="emb" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+</div>
+
+<div id="idle">
+  <div>
+    <p class="brand">ナ<span>ゲ</span>ル</p>
+    <p class="lead">スマホで選んだ動画を、この画面で再生します</p>
+    <div class="muted">ペアリングコード</div>
+    <div class="code" id="code">------</div>
+    <ol>
+      <li>スマホでQRを読み取る（またはコードを入力）</li>
+      <li>YouTubeなどで「共有」→「ナゲル」</li>
+      <li>ここで再生、スマホがリモコンになります</li>
+    </ol>
+    <p><span class="dot" id="dot"></span><span id="status" class="muted">接続中…</span>
+      &nbsp; <button class="smallbtn" id="newcode">コードを変える</button></p>
+  </div>
+  <div id="qr"></div>
+</div>
+
+<div id="start">
+  <p class="brand">ナ<span>ゲ</span>ル</p>
+  <p class="lead">ブラウザの決まりで、最初に1回クリックすると音ありで自動再生できるようになります</p>
+  <button class="primary" id="goFull">全画面で待ち受け開始</button>
+  <button id="goWin">ウィンドウのまま開始</button>
+</div>
+
+<div id="badge" class="fade"></div>
+<div id="note"></div>
+<div class="toast" id="toast"></div>
+
+<script src="lib/mqtt.min.js"></script>
+<script src="lib/qrcode.js"></script>
+<script src="common.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const N = window.Nageru;
+
+// ---- ペアリングコード（PCに保存して毎回同じコードを使う） ----
+let code = localStorage.getItem('nageru.tvcode');
+if (!code) { code = N.newCode(); localStorage.setItem('nageru.tvcode', code); }
+const T = N.topics(code);
+const remoteUrl = new URL('remote.html#pair=' + code, location.href).href;
+$('code').textContent = code;
+(function drawQR() {
+  const q = qrcode(0, 'M'); q.addData(remoteUrl); q.make();
+  $('qr').innerHTML = q.createSvgTag({ cellSize: 8, margin: 0, scalable: true });
+})();
+$('newcode').onclick = () => {
+  if (!confirm('コードを変えると、スマホ側で再ペアリングが必要です。変えますか？')) return;
+  localStorage.removeItem('nageru.tvcode'); location.reload();
+};
+
+function toast(msg, ms = 2500) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
+}
+function note(msg) { $('note').textContent = msg || ''; $('note').classList.toggle('on', !!msg); }
+function badge(msg) {
+  const b = $('badge'); b.textContent = msg; b.classList.remove('fade');
+  clearTimeout(badge._t); badge._t = setTimeout(() => b.classList.add('fade'), 3000);
+}
+
+// ---- 開始（ユーザー操作で自動再生・全画面を許可してもらう） ----
+let wakeLock = null;
+async function keepAwake() { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {} }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && wakeLock) keepAwake(); });
+function begin(full) {
+  $('start').classList.add('hide');
+  if (full) document.documentElement.requestFullscreen?.().catch(() => {});
+  keepAwake();
+  // 動画要素を一度ユーザー操作で触っておく（自動再生ブロック対策）
+  const v = $('vid'); v.muted = true; v.play().catch(() => {}); v.pause(); v.muted = false;
+}
+$('goFull').onclick = () => begin(true);
+$('goWin').onclick = () => begin(false);
+document.addEventListener('dblclick', () => {
+  if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.();
+});
+
+// ---- プレイヤー ----
+let mode = 'idle';            // idle | youtube | video | embed
+let current = { url: '', title: '' };
+let yt = null, ytReady = false, ytPending = null, lastErr = '';
+let volume = +(localStorage.getItem('nageru.vol') || 100), muted = false;
+
+function showLayer(name) {
+  ['yt', 'vid', 'emb'].forEach((id) => {
+    const el = id === 'yt' ? (yt ? yt.getIframe() : $('yt')) : $(id);
+    el && el.classList.toggle('on', id === name);
+  });
+  $('idle').classList.toggle('hide', !!name);
+}
+
+window.onYouTubeIframeAPIReady = () => {
+  yt = new YT.Player('yt', {
+    width: '100%', height: '100%',
+    playerVars: { autoplay: 1, playsinline: 1, rel: 0, modestbranding: 1, origin: location.origin },
+    events: {
+      onReady: () => { ytReady = true; yt.setVolume(volume); if (ytPending) { const p = ytPending; ytPending = null; ytLoad(p); } },
+      onStateChange: (e) => {
+        if (e.data === YT.PlayerState.PLAYING) { const d = yt.getVideoData(); if (d && d.title) current.title = d.title; }
+        if (e.data === YT.PlayerState.ENDED) badge('再生終了');
+        pushState();
+      },
+      onError: (e) => {
+        const map = { 2: 'URLが正しくありません', 5: 'この動画は再生できません', 100: '動画が見つかりません（削除・非公開）', 101: 'この動画は埋め込み再生が禁止されています', 150: 'この動画は埋め込み再生が禁止されています', 153: '埋め込みの設定エラー(153)' };
+        lastErr = map[e.data] || ('YouTubeエラー ' + e.data);
+        note('⚠ ' + lastErr + '　' + current.url); pushState();
+      },
+    },
+  });
+  // YT.Player は div を iframe に置き換えるので、表示切替用に属性を付け直す
+  yt.getIframe().id = 'yt';
+};
+(function loadYT() { const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.appendChild(s); })();
+
+function ytLoad(info) {
+  if (!ytReady) { ytPending = info; return; }
+  if (mode === 'youtube') yt.getIframe().classList.add('on');
+  if (info.list && !info.id) yt.loadPlaylist({ list: info.list, listType: 'playlist' });
+  else yt.loadVideoById({ videoId: info.id, startSeconds: info.start || 0 });
+  yt.setVolume(volume); muted ? yt.mute() : yt.unMute();
+}
+
+let hls = null;
+async function videoLoad(url, isHls) {
+  const v = $('vid');
+  if (hls) { hls.destroy(); hls = null; }
+  if (isHls && !v.canPlayType('application/vnd.apple.mpegurl')) {
+    if (!window.Hls) await new Promise((ok, ng) => { const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js'; s.onload = ok; s.onerror = ng; document.head.appendChild(s); });
+    hls = new Hls(); hls.loadSource(url); hls.attachMedia(v);
+  } else { v.src = url; }
+  v.volume = volume / 100; v.muted = muted;
+  v.play().catch((e) => { lastErr = '自動再生がブロックされました。PCの画面を1回クリックしてください'; note('⚠ ' + lastErr); pushState(); });
+}
+['play', 'pause', 'seeked', 'loadedmetadata', 'ended', 'volumechange'].forEach((ev) => $('vid').addEventListener(ev, () => pushState()));
+$('vid').addEventListener('error', () => { lastErr = 'この動画ファイルを読み込めませんでした'; note('⚠ ' + lastErr); pushState(); });
+$('vid').addEventListener('playing', () => note(''));
+
+function stopAll() {
+  if (ytReady) yt.stopVideo();
+  const v = $('vid'); v.pause(); v.removeAttribute('src'); v.load();
+  if (hls) { hls.destroy(); hls = null; }
+  $('emb').src = 'about:blank';
+  note('');
+}
+
+function load(url, title) {
+  const info = N.classify(url);
+  stopAll(); lastErr = '';
+  current = { url, title: title || '' };
+  if (info.kind === 'youtube') { mode = 'youtube'; showLayer('yt'); ytLoad(info); }
+  else if (info.kind === 'file' || info.kind === 'hls') { mode = 'video'; showLayer('vid'); current.title ||= decodeURIComponent(url.split('/').pop().split('?')[0]); videoLoad(info.url, info.kind === 'hls'); }
+  else if (info.kind === 'embed') { mode = 'embed'; showLayer('emb'); $('emb').src = info.src; current.title ||= info.site; note(info.site + ' は埋め込み再生です（スマホからの細かい操作はできません）'); setTimeout(() => note(''), 6000); }
+  else if (info.kind === 'page') {
+    mode = 'embed'; showLayer('emb'); $('emb').src = url;
+    note('このページの動画は直接再生できない可能性があります。真っ白なら、そのサイトは埋め込みを禁止しています');
+  } else { lastErr = 'URLが読み取れませんでした'; toast(lastErr); }
+  badge('▶ ' + (current.title || url));
+  pushState();
+}
+
+function goIdle() { stopAll(); mode = 'idle'; current = { url: '', title: '' }; showLayer(null); pushState(); }
+
+// ---- 状態をスマホへ送る ----
+function snapshot() {
+  const s = { mode, url: current.url, title: current.title, vol: volume, muted, err: lastErr, ts: Date.now(), controllable: mode === 'youtube' || mode === 'video' };
+  if (mode === 'youtube' && ytReady) {
+    const st = yt.getPlayerState();
+    s.time = yt.getCurrentTime() || 0; s.dur = yt.getDuration() || 0;
+    s.paused = !(st === 1 || st === 3); s.ended = st === 0;
+    const d = yt.getVideoData(); if (d && d.title) { s.title = current.title = d.title; }
+  } else if (mode === 'video') {
+    const v = $('vid'); s.time = v.currentTime || 0; s.dur = isFinite(v.duration) ? v.duration : 0; s.paused = v.paused; s.ended = v.ended;
+  }
+  return s;
+}
+let bus;
+function pushState() { if (bus && bus.connected) bus.publish(T.state, snapshot(), { retain: true }); }
+setInterval(() => { if (mode !== 'idle') pushState(); }, 1000);
+
+// ---- スマホからの命令 ----
+function handle(c) {
+  const v = $('vid');
+  switch (c.t) {
+    case 'load': if (c.url) load(c.url, c.title); break;
+    case 'play': mode === 'youtube' ? yt.playVideo() : v.play().catch(() => {}); break;
+    case 'pause': mode === 'youtube' ? yt.pauseVideo() : v.pause(); break;
+    case 'toggle': {
+      const s = snapshot();
+      if (s.paused) handle({ t: 'play' }); else handle({ t: 'pause' });
+      break;
+    }
+    case 'seek': mode === 'youtube' ? yt.seekTo(+c.to, true) : (v.currentTime = +c.to); break;
+    case 'seekBy': { const s = snapshot(); handle({ t: 'seek', to: Math.max(0, (s.time || 0) + (+c.d)) }); break; }
+    case 'vol':
+      volume = Math.max(0, Math.min(100, Math.round(+c.v))); localStorage.setItem('nageru.vol', volume);
+      if (mode === 'youtube' && ytReady) yt.setVolume(volume); v.volume = volume / 100;
+      badge('音量 ' + volume); break;
+    case 'mute':
+      muted = !!c.m; if (ytReady) muted ? yt.mute() : yt.unMute(); v.muted = muted;
+      badge(muted ? 'ミュート' : 'ミュート解除'); break;
+    case 'next': if (mode === 'youtube') yt.nextVideo(); break;
+    case 'prev': if (mode === 'youtube') yt.previousVideo(); break;
+    case 'stop': goIdle(); break;
+    case 'hello': badge('📱 スマホとつながりました'); break;
+  }
+  setTimeout(pushState, 150);
+}
+
+bus = N.connect({
+  will: { topic: T.presence, payload: JSON.stringify({ on: false }), retain: true, qos: 1 },
+}, (st) => {
+  $('dot').className = 'dot ' + (st === 'online' ? 'online' : st === 'offline' ? 'offline' : '');
+  $('status').textContent = st === 'online' ? 'スマホを待っています' : st === 'offline' ? '中継サーバーに接続できません（再試行中）' : '接続中…';
+});
+bus.subscribe(T.cmd);
+bus.on('connect', () => { bus.publish(T.presence, { on: true, ts: Date.now() }, { retain: true, qos: 1 }); pushState(); });
+bus.on('message', (topic, data) => { if (topic === T.cmd) handle(data); });
+window.addEventListener('pagehide', () => { if (bus.connected) bus.publish(T.presence, { on: false }, { retain: true }); });
+</script>
+</body>
+</html>

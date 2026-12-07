@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d0f14">
+<title>ナゲル リモコン</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<style>
+  body { max-width:520px; margin:0 auto; padding:18px 16px 40px; }
+  header { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
+  h1 { font-size:22px; margin:0; } h1 span { color:var(--acc); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:16px; margin-bottom:14px; }
+  .hide { display:none !important; }
+  .row { display:flex; gap:10px; align-items:center; }
+  .row > * { flex:1; }
+  input[type=text], input[type=url] { width:100%; background:#0b0d12; border:1px solid var(--line); border-radius:12px; padding:12px; }
+  #codeIn { font: 700 28px ui-monospace, monospace; letter-spacing:.2em; text-align:center; text-transform:uppercase; }
+  #title { font-size:17px; font-weight:700; line-height:1.4; min-height:1.4em; word-break:break-all; }
+  #sub { font-size:13px; margin-top:4px; }
+  #err { color:var(--ng); font-size:14px; margin-top:8px; }
+  .times { display:flex; justify-content:space-between; font-size:13px; color:var(--mut); font-variant-numeric:tabular-nums; }
+  input[type=range] { width:100%; accent-color:var(--acc); height:32px; }
+  .ctrls { display:grid; grid-template-columns:1fr 1fr 1.4fr 1fr 1fr; gap:8px; margin-top:6px; }
+  .ctrls button { font-size:20px; padding:14px 0; }
+  #pp { font-size:30px; background:var(--acc); color:#1a0d06; }
+  .vol { display:flex; gap:10px; align-items:center; margin-top:12px; }
+  .vol button { flex:none; width:52px; padding:10px 0; font-size:20px; }
+  .small { font-size:13px; }
+  .linkbtn { background:none; padding:4px 0; color:var(--mut); text-decoration:underline; border-radius:0; font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ナ<span>ゲ</span>ル</h1>
+  <div class="small"><span class="dot" id="dot"></span><span id="pcstat" class="muted">-</span></div>
+</header>
+
+<!-- ペアリング -->
+<section class="card hide" id="pairCard">
+  <div style="font-weight:700;margin-bottom:6px">PCとペアリング</div>
+  <p class="muted small" style="margin-top:0">PCで <b id="tvurl"></b> を開き、表示されたQRを読み取るか、6文字のコードを入力してください。</p>
+  <div class="row"><input id="codeIn" type="text" maxlength="8" autocomplete="off" placeholder="ABC123"></div>
+  <div class="row" style="margin-top:10px"><button class="primary" id="pairBtn">ペアリング</button></div>
+</section>
+
+<!-- 再生中 -->
+<section class="card hide" id="nowCard">
+  <div class="muted small">PCで再生中</div>
+  <div id="title">なし</div>
+  <div id="sub" class="muted"></div>
+  <div id="err"></div>
+  <div id="seekWrap">
+    <input type="range" id="seek" min="0" max="1000" value="0">
+    <div class="times"><span id="tcur">--:--</span><span id="tdur">--:--</span></div>
+  </div>
+  <div class="ctrls">
+    <button id="prev" title="前へ">⏮</button>
+    <button id="back" title="10秒戻る">↺10</button>
+    <button id="pp" title="再生/一時停止">▶</button>
+    <button id="fwd" title="10秒進む">10↻</button>
+    <button id="next" title="次へ">⏭</button>
+  </div>
+  <div class="vol">
+    <button id="mute" title="ミュート">🔊</button>
+    <input type="range" id="vol" min="0" max="100" value="100">
+    <span id="volv" class="muted small" style="width:2.5em;text-align:right">100</span>
+  </div>
+  <div class="row" style="margin-top:12px"><button id="stop">⏹ 停止して待受画面に戻す</button></div>
+</section>
+
+<!-- URL を送る -->
+<section class="card hide" id="sendCard">
+  <div style="font-weight:700;margin-bottom:8px">URLを送る</div>
+  <div class="row"><input id="urlIn" type="url" placeholder="https://youtu.be/…"></div>
+  <div class="row" style="margin-top:10px">
+    <button id="pasteBtn">📋 貼り付け</button>
+    <button class="primary" id="sendBtn">PCで再生</button>
+  </div>
+  <p class="muted small" style="margin-bottom:0">いちばん便利なのは、YouTubeアプリなどの「共有」から「ナゲル」を選ぶ方法です。</p>
+</section>
+
+<section class="card hide small" id="installCard">
+  <b>ホーム画面に追加してください</b><br>
+  <span class="muted">Chromeのメニュー（︙）→「ホーム画面に追加」または「アプリをインストール」。追加すると、YouTubeなどの「共有」メニューに「ナゲル」が出てきます。</span>
+  <div class="row" style="margin-top:10px"><button class="primary hide" id="installBtn">今すぐインストール</button></div>
+</section>
+
+<p class="muted small" id="foot">コード: <b id="codeShow">-</b>　<button class="linkbtn" id="unpair">ペアリング解除</button></p>
+<div class="toast" id="toast"></div>
+
+<script src="lib/mqtt.min.js"></script>
+<script src="common.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const N = window.Nageru;
+function toast(msg, ms = 2500) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms); }
+$('tvurl').textContent = new URL('tv.html', location.href).href.replace(/^https?:\/\//, '');
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+// ---- 共有で受け取ったURL / #pair=コード ----
+const qs = new URLSearchParams(location.search);
+let pendingUrl = N.extractUrl(qs.get('url')) || N.extractUrl(qs.get('text')) || '';
+let pendingTitle = qs.get('title') || '';
+const hashCode = (location.hash.match(/pair=([A-Za-z0-9]+)/) || [])[1];
+if (hashCode) localStorage.setItem('nageru.code', N.normCode(hashCode));
+if (qs.has('url') || qs.has('text') || qs.has('title') || location.hash) history.replaceState(null, '', location.pathname);
+if ((qs.has('text') || qs.has('url')) && !pendingUrl) toast('共有された内容にURLが見つかりませんでした', 4000);
+
+// ---- インストール案内 ----
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+let deferredPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPrompt = e; $('installBtn').classList.remove('hide'); });
+$('installBtn').onclick = async () => { if (!deferredPrompt) return; deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt = null; $('installBtn').classList.add('hide'); };
+window.addEventListener('appinstalled', () => $('installCard').classList.add('hide'));
+
+// ---- 接続 ----
+let code = localStorage.getItem('nageru.code') || '';
+let bus = null, T = null, pcOnline = false, state = null;
+
+function setView() {
+  const paired = !!code;
+  $('pairCard').classList.toggle('hide', paired);
+  $('nowCard').classList.toggle('hide', !paired);
+  $('sendCard').classList.toggle('hide', !paired);
+  $('foot').classList.toggle('hide', !paired);
+  $('installCard').classList.toggle('hide', !paired || standalone);
+  $('codeShow').textContent = code;
+}
+
+function send(cmd) {
+  if (!bus || !bus.connected) { toast('中継サーバーに接続中です…'); return false; }
+  bus.publish(T.cmd, cmd, { qos: 0 }); return true;
+}
+
+function sendUrl(url, title) {
+  if (!url) return;
+  const k = N.classify(url).kind;
+  if (k === 'invalid') { toast('URLが正しくありません'); return; }
+  if (send({ t: 'load', url, title: title || '' })) toast(pcOnline ? 'PCに送りました' : '送りました（PCの受信画面が開いていないかもしれません）', 3000);
+  else { pendingUrl = url; pendingTitle = title; }
+}
+
+function start() {
+  setView();
+  if (!code) { $('codeIn').focus(); return; }
+  T = N.topics(code);
+  bus = N.connect({}, (st) => {
+    if (st !== 'online') { $('dot').className = 'dot ' + (st === 'offline' ? 'offline' : ''); $('pcstat').textContent = st === 'offline' ? '中継に接続できません' : '接続中…'; }
+    else renderPresence();
+  });
+  bus.subscribe(T.state); bus.subscribe(T.presence);
+  bus.on('connect', () => {
+    send({ t: 'hello' });
+    if (pendingUrl) { const u = pendingUrl, ti = pendingTitle; pendingUrl = ''; setTimeout(() => sendUrl(u, ti), 300); }
+  });
+  bus.on('message', (topic, data) => {
+    if (topic === T.presence) { pcOnline = !!data.on; renderPresence(); }
+    if (topic === T.state) { state = data; render(); }
+  });
+}
+
+function renderPresence() {
+  $('dot').className = 'dot ' + (pcOnline ? 'online' : 'offline');
+  $('pcstat').textContent = pcOnline ? 'PCとつながっています' : 'PCの受信画面が開いていません';
+}
+
+// ---- 表示 ----
+let dragging = false, volDragging = false;
+function render() {
+  const s = state || {};
+  const idle = !s.mode || s.mode === 'idle';
+  $('title').textContent = idle ? 'なし（共有かURLで動画を送ってください）' : (s.title || s.url);
+  $('sub').textContent = idle ? '' : (s.controllable ? (s.url || '') : '埋め込み再生中：操作はPC側で行ってください');
+  $('err').textContent = s.err ? '⚠ ' + s.err : '';
+  const ctl = !idle && s.controllable;
+  ['pp', 'back', 'fwd', 'seek', 'prev', 'next'].forEach((id) => $(id).disabled = !ctl);
+  $('prev').disabled = $('next').disabled = !(ctl && s.mode === 'youtube');
+  $('stop').disabled = idle;
+  $('pp').textContent = s.paused === false ? '⏸' : '▶';
+  if (!dragging) {
+    $('seek').value = s.dur ? Math.round((s.time / s.dur) * 1000) : 0;
+    $('tcur').textContent = N.fmt(s.time); $('tdur').textContent = N.fmt(s.dur);
+  }
+  if (!volDragging && typeof s.vol === 'number') { $('vol').value = s.vol; $('volv').textContent = s.vol; }
+  $('mute').textContent = s.muted ? '🔇' : '🔊';
+}
+// 再生中は手元で時間を進めて表示をなめらかに
+setInterval(() => {
+  if (!state || state.paused !== false || dragging || !state.dur) return;
+  const t = state.time + (Date.now() - state.ts) / 1000;
+  $('tcur').textContent = N.fmt(Math.min(t, state.dur));
+  $('seek').value = Math.round(Math.min(t / state.dur, 1) * 1000);
+}, 250);
+
+// ---- 操作 ----
+$('pp').onclick = () => { if (state) { state.paused = !state.paused; render(); } send({ t: 'toggle' }); };
+$('back').onclick = () => send({ t: 'seekBy', d: -10 });
+$('fwd').onclick = () => send({ t: 'seekBy', d: 10 });
+$('prev').onclick = () => send({ t: 'prev' });
+$('next').onclick = () => send({ t: 'next' });
+$('stop').onclick = () => send({ t: 'stop' });
+$('mute').onclick = () => send({ t: 'mute', m: !(state && state.muted) });
+const seek = $('seek');
+seek.addEventListener('input', () => { dragging = true; if (state && state.dur) $('tcur').textContent = N.fmt(seek.value / 1000 * state.dur); });
+seek.addEventListener('change', () => {
+  if (state && state.dur) { const to = seek.value / 1000 * state.dur; send({ t: 'seek', to }); state.time = to; state.ts = Date.now(); }
+  setTimeout(() => dragging = false, 600);
+});
+const vol = $('vol'); let volT = 0;
+vol.addEventListener('input', () => {
+  volDragging = true; $('volv').textContent = vol.value;
+  const now = Date.now(); if (now - volT > 120) { volT = now; send({ t: 'vol', v: +vol.value }); }
+});
+vol.addEventListener('change', () => { send({ t: 'vol', v: +vol.value }); setTimeout(() => volDragging = false, 800); });
+
+$('sendBtn').onclick = () => { const u = N.extractUrl($('urlIn').value); if (!u) return toast('URLを入力してください'); sendUrl(u); $('urlIn').value = ''; };
+$('pasteBtn').onclick = async () => {
+  try { const u = N.extractUrl(await navigator.clipboard.readText()); if (!u) return toast('クリップボードにURLがありません'); sendUrl(u); }
+  catch { toast('貼り付けが許可されませんでした。入力欄に貼ってください'); }
+};
+$('pairBtn').onclick = () => {
+  const c = N.normCode($('codeIn').value);
+  if (c.length < 6) return toast('6文字のコードを入力してください');
+  localStorage.setItem('nageru.code', c); code = c; start();
+};
+$('codeIn').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('pairBtn').click(); });
+$('unpair').onclick = () => { if (confirm('ペアリングを解除しますか？')) { localStorage.removeItem('nageru.code'); location.reload(); } };
+
+start();
+render();
+</script>
+</body>
+</html>

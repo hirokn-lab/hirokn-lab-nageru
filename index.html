@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ナゲル - スマホからPCへ動画を投げる</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<style>
+  main { max-width:640px; margin:0 auto; padding:48px 20px; }
+  h1 { font-size:48px; margin:0; } h1 span { color:var(--acc); }
+  .lead { color:var(--mut); font-size:18px; }
+  .choices { display:grid; gap:14px; margin:28px 0; }
+  .choices a { display:block; text-decoration:none; color:var(--fg); background:var(--card); border:1px solid var(--line); border-radius:18px; padding:20px; }
+  .choices b { font-size:20px; display:block; margin-bottom:4px; }
+  .choices small { color:var(--mut); }
+</style>
+</head>
+<body>
+<main>
+  <h1>ナ<span>ゲ</span>ル</h1>
+  <p class="lead">スマホで選んだ動画を、PCのブラウザで再生。スマホはそのままリモコンになります。</p>
+  <div class="choices">
+    <a href="tv.html"><b>🖥 これはPC（受信する側）</b><small>待ち受け画面を開いて、QRコードを表示します</small></a>
+    <a href="remote.html"><b>📱 これはスマホ（投げる側）</b><small>ペアリングして、リモコンを開きます</small></a>
+  </div>
+  <p class="muted">対応：YouTube（操作すべて可）、動画ファイルの直リンク（mp4/webm/m3u8 など、操作すべて可）、Vimeo・ニコニコ・Twitch・Dailymotion（再生のみ）。</p>
+</main>
+<script>
+  // スマホっぽければリモコンへ
+  if (/Android|iPhone|iPad/i.test(navigator.userAgent) && localStorage.getItem('nageru.code')) location.replace('remote.html');
+</script>
+</body>
+</html>

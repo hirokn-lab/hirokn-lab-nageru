@@ -1,0 +1,15 @@
+:root { --bg:#0d0f14; --card:#171a22; --line:#2a2f3b; --fg:#eef1f6; --mut:#9aa3b2; --acc:#ff7a45; --ok:#3ccf8e; --ng:#ff5d6c; }
+* { box-sizing:border-box; }
+html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+  font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; }
+button, input { font:inherit; color:inherit; }
+button { cursor:pointer; border:0; border-radius:14px; background:var(--card); padding:12px 16px; }
+button.primary { background:var(--acc); color:#1a0d06; font-weight:700; }
+button:disabled { opacity:.4; cursor:default; }
+a { color:var(--acc); }
+.dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--mut); margin-right:6px; vertical-align:middle; }
+.dot.online { background:var(--ok); } .dot.offline { background:var(--ng); }
+.muted { color:var(--mut); }
+.toast { position:fixed; left:50%; bottom:28px; transform:translateX(-50%); background:#000c; border:1px solid var(--line);
+  padding:10px 16px; border-radius:12px; opacity:0; transition:opacity .3s; pointer-events:none; z-index:50; max-width:90vw; text-align:center; }
+.toast.show { opacity:1; }
